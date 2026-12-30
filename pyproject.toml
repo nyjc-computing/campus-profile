@@ -11,11 +11,14 @@ python = ">=3.11.0,<3.14"
 
 # Client library dependencies (minimal for HTTP requests)
 flask = "^3.0.0"
-# Flask consumer layer (flask_campus + audit middleware) - the suite is no longer a runtime dep (campus#993)
-flask-campus = {url = "https://github.com/nyjc-computing/flask-campus/releases/download/v0.2.7/flask_campus-0.2.7-py3-none-any.whl"}
-campus-common = {url = "https://github.com/nyjc-computing/campus-common/releases/download/v0.5.1/campus_common-0.5.1-py3-none-any.whl"}
-campus-model = {url = "https://github.com/nyjc-computing/campus-model/releases/download/v0.2.7/campus_model-0.2.7-py3-none-any.whl"}
-campus-api-python = {url = "https://github.com/nyjc-computing/campus-api-python/releases/download/v0.11.2/campus_api_python-0.11.2-py3-none-any.whl"}
+# Flask consumer layer (flask_campus + audit middleware) - v0.2.11 for
+# fc#50 PrefixFix (root-first gateway mounting, #87) and fc#57
+# (namespace-preserving login next=); the classroom family set
+# (campus-common#13 cascade)
+flask-campus = {url = "https://github.com/nyjc-computing/flask-campus/releases/download/v0.2.11/flask_campus-0.2.11-py3-none-any.whl"}
+campus-common = {url = "https://github.com/nyjc-computing/campus-common/releases/download/v0.5.2/campus_common-0.5.2-py3-none-any.whl"}
+campus-model = {url = "https://github.com/nyjc-computing/campus-model/releases/download/v0.2.8/campus_model-0.2.8-py3-none-any.whl"}
+campus-api-python = {url = "https://github.com/nyjc-computing/campus-api-python/releases/download/v0.11.4/campus_api_python-0.11.4-py3-none-any.whl"}
 
 # Deployment orchestration dependencies (all services) - required for deployment
 gunicorn = "^26.2.0"
