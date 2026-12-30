@@ -5,10 +5,15 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 # Default to CI's dummy values so the suite runs without local setup.
+# CAMPUS_BASE_URL: the SDK (v0.11.4) resolves the auth service URL when
+# the login manager's context hook checks the session — the gateway
+# origin answers it without local per-service vars (no network traffic
+# happens: an anonymous request has no session cookie to look up).
 for _var, _value in (
     ("CLIENT_ID", "test-client-id"),
     ("CLIENT_SECRET", "test-client-secret"),
     ("PUBLIC_URL", "http://localhost:5000"),
+    ("CAMPUS_BASE_URL", "https://campus.nyjc.app"),
 ):
     os.environ.setdefault(_var, _value)
 
@@ -168,27 +173,31 @@ class SmokeTest(unittest.TestCase):
         import main
         rules = [str(rule) for rule in main.app.url_map.iter_rules()]
 
-        # Check for main routes
+        # Check for main routes — canonical shapes are root-first (#87)
         self.assertTrue(any("/" in rule for rule in rules))
         self.assertTrue(any("/health" in rule for rule in rules))
-        self.assertTrue(any("/profile/" in rule for rule in rules))
-        self.assertTrue(any("/profile/integrations" in rule for rule in rules))
+        self.assertTrue(any(rule == "/welcome" for rule in rules))
         self.assertTrue(any(
-            "/profile/integrations/<slug>/connect" in rule
+            "/integrations/<slug>/connect" in rule
             for rule in rules))
         self.assertTrue(any(
-            "/profile/integrations/<slug>/callback" in rule
+            "/integrations/<slug>/callback" in rule
             for rule in rules))
         self.assertTrue(any(
-            "/profile/integrations/<slug>/disconnect" in rule
+            "/integrations/<slug>/disconnect" in rule
             for rule in rules))
-        # The auth blueprint mounts namespaced under /profile (#73).
+        # The auth blueprint mounts at root: PrefixFix namespaces it
+        # under /profile behind the gateway (fc#50; #87).
         self.assertTrue(any(
-            rule == "/profile/login" for rule in rules))
+            rule == "/login" for rule in rules))
         self.assertTrue(any(
-            rule == "/profile/finalize_login" for rule in rules))
+            rule == "/finalize_login" for rule in rules))
         self.assertTrue(any(
-            rule == "/profile/logout" for rule in rules))
+            rule == "/logout" for rule in rules))
+        # The literal /profile/* shapes remain as origin redirects (#87).
+        self.assertTrue(any(
+            rule == "/profile/integrations/<slug>/disconnect"
+            for rule in rules))
 
 
 class RegistryTest(unittest.TestCase):
@@ -410,7 +419,7 @@ class _SignedInTest(unittest.TestCase):
 
 
 class IntegrationsPageTest(_SignedInTest):
-    """The /profile/integrations page against faked campus.auth."""
+    """The /integrations page against faked campus.auth."""
 
     def _routes(self, connections_body=None, registry_status=200,
                 connections_status=200):
@@ -435,7 +444,7 @@ class IntegrationsPageTest(_SignedInTest):
         self.assertIn("Not connected", html)
         # Only the connectable integration gets a Connect link, and it
         # points at the classroom connect flow (#23/#24).
-        self.assertEqual(html.count("/profile/integrations/classroom/connect"), 1)
+        self.assertEqual(html.count("/integrations/classroom/connect"), 1)
         self.assertIn(">Connect</a>", html)
         self.assertNotIn("Reconnect", html)
 
@@ -451,7 +460,7 @@ class IntegrationsPageTest(_SignedInTest):
 
         self.assertIn("Connected", html)
         self.assertIn("Reconnect", html)
-        self.assertIn('action="/profile/integrations/classroom/disconnect"', html)
+        self.assertIn('action="/integrations/classroom/disconnect"', html)
         # The disconnect form carries the session-bound CSRF token (#61).
         self.assertIn('name="csrf_token"', html)
         self.assertIn("confirm(", html)
@@ -483,7 +492,7 @@ class IntegrationsPageTest(_SignedInTest):
 
 
 class DisconnectRouteTest(_SignedInTest):
-    """POST /profile/integrations/<slug>/disconnect."""
+    """POST /integrations/<slug>/disconnect."""
 
     CSRF_TOKEN = "test-csrf-token"
 
@@ -515,7 +524,7 @@ class DisconnectRouteTest(_SignedInTest):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
             urlparse(response.headers["Location"]).path,
-            "/profile/integrations")
+            "/integrations")
         flashes = self.flask.get_flashed_messages(with_categories=True)
         self.assertEqual(
             flashes, [("success", "Google Classroom disconnected")])
@@ -612,7 +621,7 @@ class ConnectFlowTest(_SignedInTest):
         target = parse_qs(urlparse(location).query)["target"][0]
         self.assertEqual(
             urlparse(target).path,
-            "/profile/integrations/classroom/callback")
+            "/integrations/classroom/callback")
         nonce = parse_qs(urlparse(target).query)["connect_state"][0]
         self.assertEqual(
             nonce,
@@ -641,7 +650,7 @@ class ConnectFlowTest(_SignedInTest):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
             urlparse(response.headers["Location"]).path,
-            "/profile/integrations")
+            "/integrations")
         flashes = self.flask.get_flashed_messages(with_categories=True)
         self.assertEqual(flashes[0][0], "warning")
 
@@ -691,7 +700,7 @@ class ConnectFlowTest(_SignedInTest):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
             urlparse(response.headers["Location"]).path,
-            "/profile/integrations")
+            "/integrations")
         self.assertNotIn(
             self.main.connect_state_key("classroom"), self.flask.session)
         flashes = self.flask.get_flashed_messages(with_categories=True)
@@ -712,7 +721,7 @@ class ConnectFlowTest(_SignedInTest):
 
         self.assertEqual(
             urlparse(response.headers["Location"]).path,
-            "/profile/integrations")
+            "/integrations")
         flashes = self.flask.get_flashed_messages(with_categories=True)
         self.assertEqual(len(flashes), 1)
         self.assertEqual(flashes[0][0], "warning")
@@ -727,7 +736,7 @@ class ConnectFlowTest(_SignedInTest):
 
         self.assertEqual(
             urlparse(response.headers["Location"]).path,
-            "/profile/integrations")
+            "/integrations")
         flashes = self.flask.get_flashed_messages(with_categories=True)
         self.assertEqual(flashes[0][0], "warning")
 
@@ -750,52 +759,89 @@ class RouteSmokeTest(unittest.TestCase):
         main.app.config["TESTING"] = True
         cls.client = main.app.test_client()
 
-    def test_index_renders_sign_in(self):
-        """The landing page renders for anonymous visitors."""
-        response = self.client.get("/")
+    def test_welcome_renders_sign_in(self):
+        """The landing page renders for anonymous visitors (#87: it
+        moved from / to /welcome)."""
+        response = self.client.get("/welcome")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Sign in", response.data)
 
-    def test_profile_redirects_to_login_when_signed_out(self):
-        """Signed-out users are redirected to the namespaced login."""
-        response = self.client.get("/profile/")
+    def test_root_redirects_to_login_when_signed_out(self):
+        """The root is the profile page now (#87): signed-out visitors
+        are redirected to sign-in."""
+        response = self.client.get("/")
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
-            urlparse(response.headers["Location"]).path, "/profile/login")
+            urlparse(response.headers["Location"]).path, "/login")
 
-    def test_connect_flow_routes_require_signin(self):
+    def test_integrations_routes_require_signin(self):
         """Both classroom connect routes are login-protected."""
-        for path in ("/profile/integrations/classroom/connect",
-                     "/profile/integrations/classroom/callback"):
+        for path in ("/integrations/classroom/connect",
+                     "/integrations/classroom/callback"):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 302)
                 self.assertEqual(
                     urlparse(response.headers["Location"]).path,
-                    "/profile/login")
+                    "/login")
 
     def test_disconnect_requires_signin(self):
         """The disconnect route is login-protected (and POST-only)."""
-        response = self.client.post(
-            "/profile/integrations/classroom/disconnect")
+        response = self.client.post("/integrations/classroom/disconnect")
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
-            urlparse(response.headers["Location"]).path, "/profile/login")
+            urlparse(response.headers["Location"]).path, "/login")
 
     def test_disconnect_rejects_get(self):
         """Disconnect is POST-only: no link prefetching deletes grants."""
-        response = self.client.get(
-            "/profile/integrations/classroom/disconnect")
+        response = self.client.get("/integrations/classroom/disconnect")
         self.assertEqual(response.status_code, 405)
 
-    def test_root_auth_mount_is_namespaced_away(self):
-        """The shared root /login and /logout mounts are gone (#73):
-        the gateway cannot dispatch them, and profile's auth surface
-        lives at /profile."""
-        for path in ("/login", "/logout"):
+    def test_profile_aliases_redirect_to_the_canonical_shapes(self):
+        """The literal /profile/* shapes redirect onto the root-first
+        canonical rules (#87): bookmarks and origin-domain links keep
+        working. GET aliases redirect (302); the POST alias preserves
+        the method (307)."""
+        cases = [
+            ("get", "/profile/", "/", 302),
+            ("get", "/profile/integrations", "/integrations", 302),
+            ("get", "/profile/integrations/classroom/connect",
+             "/integrations/classroom/connect", 302),
+            ("post", "/profile/integrations/classroom/disconnect",
+             "/integrations/classroom/disconnect", 307),
+        ]
+        for method, path, canonical, code in cases:
             with self.subTest(path=path):
-                response = self.client.get(path)
-                self.assertEqual(response.status_code, 404)
+                response = getattr(self.client, method)(path)
+                self.assertEqual(response.status_code, code)
+                self.assertTrue(
+                    urlparse(response.headers["Location"]).path
+                    .startswith(canonical),
+                    response.headers["Location"])
+
+    def test_callback_alias_carries_the_query(self):
+        """The callback alias forwards the nonce query, so a genuine
+        callback landing on the origin shape still matches this
+        session's nonce (#87)."""
+        response = self.client.get(
+            "/profile/integrations/classroom/callback"
+            "?connect_state=expected-nonce")
+        self.assertEqual(response.status_code, 302)
+        location = response.headers["Location"]
+        self.assertTrue(
+            urlparse(location).path.startswith(
+                "/integrations/classroom/callback"), location)
+        self.assertIn("connect_state=expected-nonce", location)
+
+    def test_auth_blueprints_mount_at_root(self):
+        """The auth blueprint answers at root (#87): PrefixFix
+        namespaces it under /profile behind the gateway (fc#50).
+        url_map assertions only — a live /login hit would start a real
+        OAuth flow."""
+        import main
+        rules = [str(rule) for rule in main.app.url_map.iter_rules()]
+        for rule in ("/login", "/finalize_login", "/logout"):
+            self.assertIn(rule, rules, rule)
 
     def test_health_serves_plain_ok(self):
         """GET /health answers 200 "ok" — fleet liveness (#842)."""

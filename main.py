@@ -49,21 +49,22 @@ login_manager = flask_campus.OAuthLoginManager(
     campus_client=client,
     # Public landing page: logging out must not redirect into a
     # login-protected route, or the user is bounced straight back
-    # into the OAuth flow.
+    # into the OAuth flow. The landing lives at /welcome (#87) so the
+    # root can be the signed-in profile page — behind the gateway
+    # /profile/ strips to / (PrefixFix), keeping the gateway URL
+    # users know unchanged.
     default_endpoint="get_index_page",
-    # Namespaced login mount (flask-campus#47, #73): profile's auth
-    # surface mounts at /profile/login, /profile/finalize_login and
-    # /profile/logout, so the gateway can dispatch it under the shared
-    # hostname — the root-level /login that four consumer apps share
-    # is not dispatchable. The OAuth callback and every login_required
-    # redirect follow the prefix automatically; PUBLIC_URL stays a
-    # bare origin (callback = PUBLIC_URL + prefix). Not inert at
-    # deploy time: the callback path changes the moment this deploys
-    # (both Railway envs deploy from main on push), so the additive
-    # redirect_uri entries (campus#1291) must be registered before or
-    # with the deploy — done 2026-11-27 for both origins. The
-    # PUBLIC_URL gateway flip is last, per additive-then-flip.
-    login_prefix="/profile",
+    # Root-first mounting (#87): init_app installs PrefixFix
+    # (flask-campus#50), which namespaces the auth blueprint and every
+    # url_for from the gateway's X-Forwarded-Prefix (/profile) — no
+    # app-side mount. login_prefix must NOT be combined with the
+    # header mount (fc#50 do-not-combine: it doubles the namespace).
+    # The OAuth callback URL mints as PUBLIC_URL + SCRIPT_NAME +
+    # /finalize_login: behind the gateway that is
+    # https://campus.nyjc.app/profile/finalize_login — the exact shape
+    # registered in campus#1291 on 2026-11-27 — so no registry change
+    # ships with this. The literal /profile/* page routes below live
+    # on as origin-shape redirects.
 )
 
 login_manager.init_app(app)
@@ -80,10 +81,12 @@ def timestamp(value, fmt: str = "%Y-%m-%d") -> str:
         return str(value)
 
 
-@app.get("/")
+@app.get("/welcome")
 def get_index_page():
     """The landing page for users who are not signed into the
-    application yet.
+    application yet. Public: it stays the logout target
+    (default_endpoint above) — the root is the signed-in profile page
+    now (#87).
     """
     return flask.render_template("index.html")
 
@@ -96,10 +99,15 @@ def get_health():
     """
     return "ok"
 
-@app.get("/profile/")
+@app.get("/")
 @login_manager.login_required
 def get_profile_page():
-    """Profile page. Requires the user to be logged in already."""
+    """Profile page — the app's main page, at the root-first shape
+    (#87). Behind the gateway /profile/ strips here (PrefixFix,
+    flask-campus#50), so the gateway URL is unchanged; on the origin
+    domain / serves it directly and /profile/ redirects in.
+    Requires the user to be logged in already.
+    """
     user: User = flask.g.user
 
     return flask.render_template('profile.html', user=user)
@@ -120,7 +128,7 @@ def _csrf_token() -> str:
     return token
 
 
-@app.get("/profile/integrations")
+@app.get("/integrations")
 @login_manager.login_required
 def get_integrations_page():
     """Integrations page. Requires the user to be logged in already."""
@@ -187,7 +195,7 @@ def _connectable_entry(slug: str) -> Integration:
     return entry
 
 
-@app.post("/profile/integrations/<slug>/disconnect")
+@app.post("/integrations/<slug>/disconnect")
 @login_manager.login_required
 def post_integration_disconnect(slug: str):
     """Disconnect an integration grant.
@@ -244,7 +252,7 @@ def connect_state_key(slug: str) -> str:
     return f"{slug}_connect_state"
 
 
-@app.get("/profile/integrations/<slug>/connect")
+@app.get("/integrations/<slug>/connect")
 @login_manager.login_required
 def get_integration_connect(slug: str):
     """Start the campus.auth connect flow for a connectable
@@ -274,7 +282,7 @@ def get_integration_connect(slug: str):
         integrations.authorize_url(client, entry, callback_url))
 
 
-@app.get("/profile/integrations/<slug>/callback")
+@app.get("/integrations/<slug>/callback")
 @login_manager.login_required
 def get_integration_connect_callback(slug: str):
     """Land back from a connect flow (#70).
@@ -316,6 +324,41 @@ def get_integration_connect_callback(slug: str):
 
     flask.flash(f"{entry.title} connected", "success")
     return flask.redirect(flask.url_for("get_integrations_page"))
+
+
+# Origin-shape aliases (#87): the canonical rules above are
+# root-first — behind the gateway PrefixFix strips /profile into
+# SCRIPT_NAME, so the canonical shapes answer the gateway's
+# /profile/* dispatch and url_for emits namespace-ful URLs there.
+# The literal /profile/* shapes live on as redirects so stale links,
+# bookmarks, and origin-domain surfaces keep working; the POST alias
+# preserves the method (307) so disconnect form posts survive the hop,
+# and the callback alias carries the query (nonce, code) through.
+
+@app.get("/profile")
+@app.get("/profile/")
+def profile_page_alias():
+    return flask.redirect(flask.url_for("get_profile_page"))
+
+@app.get("/profile/integrations")
+def integrations_alias():
+    return flask.redirect(flask.url_for("get_integrations_page"))
+
+@app.post("/profile/integrations/<slug>/disconnect")
+def post_integration_disconnect_alias(slug: str):
+    return flask.redirect(flask.url_for(
+        "post_integration_disconnect", slug=slug), 307)
+
+@app.get("/profile/integrations/<slug>/connect")
+def get_integration_connect_alias(slug: str):
+    return flask.redirect(flask.url_for(
+        "get_integration_connect", slug=slug))
+
+@app.get("/profile/integrations/<slug>/callback")
+def get_integration_connect_callback_alias(slug: str):
+    return flask.redirect(flask.url_for(
+        "get_integration_connect_callback", slug=slug,
+        **flask.request.args))
 
 
 if __name__ == '__main__':
